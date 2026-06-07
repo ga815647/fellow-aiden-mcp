@@ -1,0 +1,4 @@
+# Copy to `.dev.vars` for local `wrangler dev`. Never commit `.dev.vars`.
+FELLOW_EMAIL=you@example.com
+FELLOW_PASSWORD=your_fellow_password
+MCP_AUTH_TOKEN=generate_a_long_random_string

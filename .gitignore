@@ -1,0 +1,7 @@
+node_modules/
+.dev.vars
+.wrangler/
+*.log
+*.tsbuildinfo
+.DS_Store
+MCP_AUTH_TOKEN.txt
