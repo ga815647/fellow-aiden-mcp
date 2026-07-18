@@ -1,41 +1,60 @@
 # End-to-end test for the deployed (or local) Fellow Aiden MCP server.
 # Runs the full MCP streamable-HTTP handshake, lists tools, then calls a tool.
 #
+# Authentication is read in-process from MCP_AUTH_TOKEN in the process environment,
+# or from MCP_AUTH_TOKEN in a gitignored .dev.vars file. Never pass a token as a CLI argument.
+#
 # Usage:
-#   ./test-tool.ps1 -Url "https://fellow-aiden-mcp.<subdomain>.workers.dev/mcp" -Token "<MCP_AUTH_TOKEN>"
-#   ./test-tool.ps1 -Url "http://127.0.0.1:8787/mcp" -Token "local-test-token-123" -ValidateOnly
+#   ./test-tool.ps1 -Url "http://127.0.0.1:8787/mcp" -ValidateOnly
+#   ./test-tool.ps1 -Url "https://fellow-aiden-mcp.<subdomain>.workers.dev/mcp" -ValidateOnly
 #
 # -ValidateOnly calls validate_aiden_profile instead (no Fellow API call, no real profile created).
 
 param(
 	[Parameter(Mandatory = $true)][string]$Url,
-	[Parameter(Mandatory = $true)][string]$Token,
+	[string]$DevVarsPath = ".dev.vars",
 	[switch]$ValidateOnly
 )
 
 $ErrorActionPreference = "Stop"
 $proto = "2025-03-26"
+$token = [Environment]::GetEnvironmentVariable("MCP_AUTH_TOKEN", "Process")
+
+if ([string]::IsNullOrWhiteSpace($token) -and (Test-Path -LiteralPath $DevVarsPath -PathType Leaf)) {
+	foreach ($line in [System.IO.File]::ReadAllLines((Resolve-Path -LiteralPath $DevVarsPath))) {
+		if ($line -match '^\s*MCP_AUTH_TOKEN\s*=\s*(.*?)\s*$') {
+			$token = $Matches[1]
+			if ($token.Length -ge 2 -and (($token.StartsWith('"') -and $token.EndsWith('"')) -or ($token.StartsWith("'") -and $token.EndsWith("'")))) {
+				$token = $token.Substring(1, $token.Length - 2)
+			}
+			break
+		}
+	}
+}
+
+if ([string]::IsNullOrWhiteSpace($token)) {
+	throw "MCP_AUTH_TOKEN is missing. Set it in the process environment or in '$DevVarsPath'; never pass it as a command-line argument."
+}
 
 function Invoke-Mcp($bodyObj, $session) {
-	$bodyFile = [System.IO.Path]::GetTempFileName()
-	($bodyObj | ConvertTo-Json -Depth 12 -Compress) | Out-File -FilePath $bodyFile -Encoding ascii
-	$hdrFile = [System.IO.Path]::GetTempFileName()
-	$curlArgs = @(
-		"-s", "--max-time", "60", "--ssl-no-revoke", "-D", $hdrFile,
-		"-H", "Authorization: Bearer $Token",
-		"-H", "Content-Type: application/json",
-		"-H", "Accept: application/json, text/event-stream",
-		"-H", "Mcp-Protocol-Version: $proto"
-	)
-	if ($session) { $curlArgs += @("-H", "Mcp-Session-Id: $session") }
-	$curlArgs += @("-X", "POST", $Url, "--data", "@$bodyFile")
-	$resp = & curl.exe @curlArgs
-	$hdrs = Get-Content $hdrFile -Raw
-	Remove-Item $bodyFile, $hdrFile -Force
-	$sid = $null
-	foreach ($line in ($hdrs -split "`n")) {
-		if ($line -match '(?i)^mcp-session-id:\s*(.+?)\s*$') { $sid = $Matches[1] }
+	$headers = @{
+		Authorization          = "Bearer $token"
+		Accept                 = "application/json, text/event-stream"
+		"Mcp-Protocol-Version" = $proto
 	}
+	if ($session) { $headers["Mcp-Session-Id"] = $session }
+
+	$response = Invoke-WebRequest `
+		-UseBasicParsing `
+		-Method Post `
+		-Uri $Url `
+		-Headers $headers `
+		-ContentType "application/json" `
+		-Body ($bodyObj | ConvertTo-Json -Depth 12 -Compress) `
+		-TimeoutSec 60
+
+	$sid = [string]$response.Headers["Mcp-Session-Id"]
+	$resp = [string]$response.Content
 	$dataLines = @()
 	foreach ($line in ($resp -split "`n")) {
 		if ($line -match '^data:\s?(.*)$') { $dataLines += $Matches[1] }

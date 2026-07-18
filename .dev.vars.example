@@ -1,4 +1,5 @@
-# Copy to `.dev.vars` for local `wrangler dev`. Never commit `.dev.vars`.
-FELLOW_EMAIL=you@example.com
-FELLOW_PASSWORD=your_fellow_password
-MCP_AUTH_TOKEN=generate_a_long_random_string
+# Copy to `.dev.vars` for local `wrangler dev` and test-tool.ps1. Never commit `.dev.vars`.
+# Use isolated placeholder values for validation-only tests; never put values on a CLI command line.
+FELLOW_EMAIL=local-validation@example.invalid
+FELLOW_PASSWORD=local-validation-placeholder
+MCP_AUTH_TOKEN=local-validation-token-not-a-secret

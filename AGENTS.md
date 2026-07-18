@@ -12,7 +12,7 @@ npx wrangler deploy --dry-run  # bundle/config validation without deployment
 npm run deploy       # production deployment; run only when explicitly requested
 ```
 
-There is no unit-test suite. Use `test-tool.ps1` for a complete Streamable HTTP handshake, tool discovery, and one tool call. Prefer `-ValidateOnly`; it calls only `validate_aiden_profile` and never contacts Fellow. Windows `curl.exe` may need `--ssl-no-revoke` when SChannel revocation checks fail.
+There is no unit-test suite. Use `test-tool.ps1` for a complete Streamable HTTP handshake, tool discovery, and one tool call. Prefer `-ValidateOnly`; it calls only `validate_aiden_profile` and never contacts Fellow. The script reads `MCP_AUTH_TOKEN` in-process from the process environment or a gitignored `.dev.vars` file. It must never accept or expand a real token as a command-line argument.
 
 ## Architecture
 
@@ -46,6 +46,6 @@ Keep both `.refine()` checks and re-run `profileObjectSchema.safeParse(input)` i
 
 ## Secrets and deployment discipline
 
-`FELLOW_EMAIL`, `FELLOW_PASSWORD`, and `MCP_AUTH_TOKEN` are Worker secrets in production and values in gitignored `.dev.vars` locally. `src/env.d.ts` declaration-merges them into the generated global `Env` type. On Windows, enter Wrangler secrets interactively; a PowerShell pipe can prepend a UTF-8 BOM.
+`FELLOW_EMAIL`, `FELLOW_PASSWORD`, and `MCP_AUTH_TOKEN` are Worker secrets in production and values in gitignored `.dev.vars` locally. `src/env.d.ts` declaration-merges them into the generated global `Env` type. On Windows, enter Wrangler secrets interactively; a PowerShell pipe can prepend a UTF-8 BOM. Do not use Wrangler `--var`, curl headers, URL query strings, or PowerShell command arguments to inject real local secrets: process arguments and terminal transcripts may retain them.
 
 Never print credentials or tokens. Do not deploy, change Cloudflare resources, rotate secrets, call the profile-creation tool, or control a real brewer unless the user explicitly requests that action. After code/config changes, run the type check, Wrangler type check, dry-run bundle, and the local validation-only MCP test. Regenerate and commit `worker-configuration.d.ts` only when the Wrangler binding model changes.

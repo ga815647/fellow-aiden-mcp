@@ -71,17 +71,19 @@ npx wrangler secret put MCP_AUTH_TOKEN
 
 ### Local development
 
-For `npm run dev`, put the same three values in a `.dev.vars` file (gitignored) — copy `.dev.vars.example`:
+For `npm run dev`, copy `.dev.vars.example` to the gitignored `.dev.vars`. Use a distinct, non-production local token. Validation-only tests do not call Fellow, so their Fellow credentials should also remain isolated placeholders:
 
 ```
-FELLOW_EMAIL=you@example.com
-FELLOW_PASSWORD=your_fellow_password
-MCP_AUTH_TOKEN=some-local-token
+FELLOW_EMAIL=local-validation@example.invalid
+FELLOW_PASSWORD=local-validation-placeholder
+MCP_AUTH_TOKEN=local-validation-token-not-a-secret
 ```
 
 ```powershell
 npm run dev   # http://127.0.0.1:8787  (MCP at /mcp, health at /health)
 ```
+
+Wrangler reads these values from `.dev.vars`; do not supply a real token with `wrangler --var` or expand one into the command line.
 
 ## 3. Deploy
 
@@ -106,19 +108,21 @@ The `/mcp` endpoint requires the `MCP_AUTH_TOKEN` shared secret, accepted **two 
 
 `/health` is open (no auth) for liveness checks. Requests with a missing/wrong token get `HTTP 401`.
 
-## 5. Test end-to-end with curl (before wiring a client)
+## 5. Test end-to-end (before wiring a client)
 
-A full test run uses four Streamable HTTP messages (`initialize` → `notifications/initialized` → `tools/list` → `tools/call`) that share an `Mcp-Session-Id`. The included **`test-tool.ps1`** does this for you and verifies each tool's read/write annotation:
+A full test run uses four Streamable HTTP messages (`initialize` → `notifications/initialized` → `tools/list` → `tools/call`) that share an `Mcp-Session-Id`. The included **`test-tool.ps1`** does this for you and verifies each tool's read/write annotation. It reads `MCP_AUTH_TOKEN` inside the PowerShell process, first from the process environment and then from the gitignored `.dev.vars`; it does not accept a token argument and does not launch a child process containing the token.
 
 ```powershell
-# Dry-run validation only (no Fellow API call, no profile created):
-./test-tool.ps1 -Url "https://fellow-aiden-mcp.<subdomain>.workers.dev/mcp" -Token "<MCP_AUTH_TOKEN>" -ValidateOnly
+# Local validation with isolated placeholder values in .dev.vars
+# (no Fellow API call and no profile created):
+./test-tool.ps1 -Url "http://127.0.0.1:8787/mcp" -ValidateOnly
 
-# Full end-to-end — creates a real profile and returns a real brew.link:
-./test-tool.ps1 -Url "https://fellow-aiden-mcp.<subdomain>.workers.dev/mcp" -Token "<MCP_AUTH_TOKEN>"
+# To validate a deployed endpoint without mutating Fellow, set MCP_AUTH_TOKEN in
+# the process environment that launches PowerShell, then use -ValidateOnly:
+./test-tool.ps1 -Url "https://fellow-aiden-mcp.<subdomain>.workers.dev/mcp" -ValidateOnly
 ```
 
-A green `https://brew.link/...` line means success.
+Do not put real tokens in command arguments, `wrangler --var`, curl headers, or test URLs: process listings, shell history, and terminal transcripts may retain them. A full run without `-ValidateOnly` creates a real Fellow profile and must be performed only when that mutation is explicitly intended.
 
 ### Raw curl
 
@@ -138,28 +142,7 @@ curl -i -X POST "https://fellow-aiden-mcp.<subdomain>.workers.dev/mcp" \
 # -> HTTP/1.1 401 Unauthorized
 ```
 
-`initialize` (note the `Mcp-Session-Id` in the response headers — reuse it on follow-up calls):
-
-```bash
-curl -i -X POST "https://fellow-aiden-mcp.<subdomain>.workers.dev/mcp?token=<MCP_AUTH_TOKEN>" \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}'
-```
-
-Then call the tool, reusing the session id (token shown here as a header instead of `?token=` — either works):
-
-```bash
-SID="<value of Mcp-Session-Id from above>"
-curl -X POST "https://fellow-aiden-mcp.<subdomain>.workers.dev/mcp" \
-  -H "Authorization: Bearer <MCP_AUTH_TOKEN>" \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -H "Mcp-Session-Id: $SID" \
-  --data '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"create_aiden_brew_link","arguments":{"profileType":0,"title":"My Brew","ratio":16,"bloomEnabled":true,"bloomRatio":2,"bloomDuration":30,"bloomTemperature":96,"ssPulsesEnabled":true,"ssPulsesNumber":3,"ssPulsesInterval":20,"ssPulseTemperatures":[96,95,94],"batchPulsesEnabled":true,"batchPulsesNumber":2,"batchPulsesInterval":30,"batchPulseTemperatures":[96,95]}}}'
-```
-
-> Windows curl tip: add `--ssl-no-revoke` if SChannel revocation checks fail (a local trust-store quirk, not a server issue).
+For authenticated MCP requests, use `test-tool.ps1` or a client that sources bearer credentials from an environment variable. The raw curl examples intentionally cover only unauthenticated health and rejection checks so a real credential is never expanded into curl's process arguments.
 
 ## 6. Add it to Codex
 
@@ -199,13 +182,7 @@ Do not place the token in the URL or directly in `config.toml`. The query-token 
 
 ### Claude Code / API connector
 
-Use the **header** form instead — e.g. in Claude Code:
-
-```bash
-claude mcp add --transport http fellow-aiden \
-  "https://fellow-aiden-mcp.<subdomain>.workers.dev/mcp" \
-  --header "Authorization: Bearer <MCP_AUTH_TOKEN>"
-```
+Use the **header** form with the client's secure environment-variable or secret-store support. Do not embed the bearer value in a CLI argument, checked-in configuration, or URL.
 
 ## Scripts
 
