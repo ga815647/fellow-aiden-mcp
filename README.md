@@ -1,6 +1,6 @@
 # Fellow Aiden brew.link MCP server
 
-A remote [MCP](https://modelcontextprotocol.io) server on **Cloudflare Workers** that turns a Fellow Aiden brew profile into a shareable **brew.link** URL. It exposes one tool that validates a profile, creates it through Fellow's private API, generates a share link, and returns the URL — designed to be added to Claude.ai (and Claude Code) as a custom remote connector.
+A remote [MCP](https://modelcontextprotocol.io) server on **Cloudflare Workers** that turns a Fellow Aiden brew profile into a shareable **brew.link** URL. It exposes two tools: a local-only profile validator and an explicitly mutating tool that creates a profile through Fellow's private API and returns its share link. It works with native Streamable HTTP clients such as Codex and Claude Code, while retaining the existing Claude.ai browser-connector path.
 
 Built with Cloudflare's [`agents`](https://developers.cloudflare.com/agents/) SDK (`McpAgent`, a Durable Object per session) over the **Streamable HTTP** transport at `/mcp`, plus `@modelcontextprotocol/sdk` and `zod`.
 
@@ -8,8 +8,8 @@ Built with Cloudflare's [`agents`](https://developers.cloudflare.com/agents/) SD
 
 | Tool | What it does |
 | --- | --- |
-| `create_aiden_brew_link` | Validates the profile, then `login → get device → create profile → share` against Fellow's API. Returns the `brew.link` URL (plain text), or a clear error. |
-| `validate_aiden_profile` | Dry run — validates the profile against every Aiden constraint **without** calling Fellow's API. Returns `{ "valid": true, "profile": {…} }` or `{ "valid": false, "errors": [...] }`. |
+| `create_aiden_brew_link` | **External write; require approval.** Validates the profile, then `login → get device → create profile → share` against Fellow's API. Returns the `brew.link` URL (plain text), or a clear error. |
+| `validate_aiden_profile` | **Read-only.** Validates the profile against every Aiden constraint **without** calling Fellow's API. Returns `{ "valid": true, "profile": {…} }` or `{ "valid": false, "errors": [...] }`. |
 
 ### Profile input schema
 
@@ -101,14 +101,14 @@ https://fellow-aiden-mcp.<your-workers-subdomain>.workers.dev/mcp
 
 The `/mcp` endpoint requires the `MCP_AUTH_TOKEN` shared secret, accepted **two ways** so every client works:
 
-- **`Authorization: Bearer <MCP_AUTH_TOKEN>`** header — used by curl, Claude Code, and the Claude **API** MCP connector.
+- **`Authorization: Bearer <MCP_AUTH_TOKEN>`** header — used by curl, Codex, Claude Code, and API MCP clients.
 - **`?token=<MCP_AUTH_TOKEN>`** query param on the URL — used by **Claude.ai web**, whose "Add custom connector" UI currently has **no field for a bearer token or custom header** (only OAuth client ID/secret). Putting the secret in the URL is the practical way to authenticate the web connector.
 
 `/health` is open (no auth) for liveness checks. Requests with a missing/wrong token get `HTTP 401`.
 
-## 5. Test end-to-end with curl (before wiring to Claude)
+## 5. Test end-to-end with curl (before wiring a client)
 
-A full tool call is a 3‑message Streamable‑HTTP handshake (`initialize` → `notifications/initialized` → `tools/call`) that shares an `Mcp-Session-Id`. The included **`test-tool.ps1`** does this for you:
+A full test run uses four Streamable HTTP messages (`initialize` → `notifications/initialized` → `tools/list` → `tools/call`) that share an `Mcp-Session-Id`. The included **`test-tool.ps1`** does this for you and verifies each tool's read/write annotation:
 
 ```powershell
 # Dry-run validation only (no Fellow API call, no profile created):
@@ -161,7 +161,31 @@ curl -X POST "https://fellow-aiden-mcp.<subdomain>.workers.dev/mcp" \
 
 > Windows curl tip: add `--ssl-no-revoke` if SChannel revocation checks fail (a local trust-store quirk, not a server issue).
 
-## 6. Add it to Claude.ai (web) as a custom connector
+## 6. Add it to Codex
+
+Codex supports remote Streamable HTTP servers and can source a bearer token from the environment. Keep the endpoint free of query secrets and use a dedicated local variable for the connector token:
+
+```toml
+# ~/.codex/config.toml
+[mcp_servers.fellow-aiden]
+url = "https://fellow-aiden-mcp.<your-workers-subdomain>.workers.dev/mcp"
+bearer_token_env_var = "FELLOW_AIDEN_MCP_AUTH_TOKEN"
+enabled = true
+enabled_tools = ["create_aiden_brew_link", "validate_aiden_profile"]
+default_tools_approval_mode = "prompt"
+
+[mcp_servers.fellow-aiden.tools.validate_aiden_profile]
+approval_mode = "approve"
+
+[mcp_servers.fellow-aiden.tools.create_aiden_brew_link]
+approval_mode = "prompt"
+```
+
+Set `FELLOW_AIDEN_MCP_AUTH_TOKEN` in the environment that launches Codex to the same value as the Worker's `MCP_AUTH_TOKEN`, then start a fresh Codex session. `validate_aiden_profile` may run automatically because it is local and read-only; `create_aiden_brew_link` remains approval-gated because it writes a real profile and share link.
+
+Do not place the token in the URL or directly in `config.toml`. The query-token compatibility path described below exists only for the browser connector that cannot send a custom bearer header.
+
+## 7. Add it to Claude.ai (web) as a custom connector
 
 1. Go to **Settings → Connectors → Add custom connector**.
 2. **Remote MCP server URL**: paste your endpoint **with the token in the URL**:

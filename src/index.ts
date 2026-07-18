@@ -53,8 +53,15 @@ export class FellowAidenMCP extends McpAgent {
 		this.server.registerTool(
 			"create_aiden_brew_link",
 			{
+				title: "Create Fellow Aiden Brew Link",
 				description: CREATE_TOOL_DESCRIPTION,
 				inputSchema: profileShape,
+				annotations: {
+					readOnlyHint: false,
+					destructiveHint: false,
+					idempotentHint: false,
+					openWorldHint: true,
+				},
 			},
 			async (input) => {
 				// Re-validate with the cross-field length refinements (the per-field shape
@@ -79,8 +86,15 @@ export class FellowAidenMCP extends McpAgent {
 		this.server.registerTool(
 			"validate_aiden_profile",
 			{
+				title: "Validate Fellow Aiden Profile",
 				description: VALIDATE_TOOL_DESCRIPTION,
 				inputSchema: profileShape,
+				annotations: {
+					readOnlyHint: true,
+					destructiveHint: false,
+					idempotentHint: true,
+					openWorldHint: false,
+				},
 			},
 			async (input) => {
 				const parsed = profileObjectSchema.safeParse(input);
@@ -100,6 +114,11 @@ export class FellowAidenMCP extends McpAgent {
 // ---------------------------------------------------------------------------
 
 const ALLOWED_ORIGIN_RE = /^https:\/\/(?:[a-z0-9-]+\.)*claude\.ai$/i;
+
+function hasAllowedOrigin(request: Request): boolean {
+	const origin = request.headers.get("Origin");
+	return origin === null || ALLOWED_ORIGIN_RE.test(origin);
+}
 
 function corsHeaders(request: Request): Record<string, string> {
 	const origin = request.headers.get("Origin");
@@ -134,14 +153,14 @@ function jsonResponse(body: unknown, status = 200, extra: Record<string, string>
 	});
 }
 
-/** Constant-time-ish string compare (length is allowed to leak; contents are not). */
-function safeEqual(a: string, b: string): boolean {
-	if (a.length !== b.length) return false;
-	let mismatch = 0;
-	for (let i = 0; i < a.length; i++) {
-		mismatch |= a.charCodeAt(i) ^ b.charCodeAt(i);
-	}
-	return mismatch === 0;
+/** Hash to fixed-size values before the runtime's timing-safe comparison. */
+async function safeEqual(a: string, b: string): Promise<boolean> {
+	const encoder = new TextEncoder();
+	const [aHash, bHash] = await Promise.all([
+		crypto.subtle.digest("SHA-256", encoder.encode(a)),
+		crypto.subtle.digest("SHA-256", encoder.encode(b)),
+	]);
+	return crypto.subtle.timingSafeEqual(aHash, bHash);
 }
 
 /**
@@ -157,16 +176,26 @@ function extractToken(request: Request, url: URL): string | null {
 	return url.searchParams.get("token") ?? url.searchParams.get("key");
 }
 
-function isAuthorized(request: Request, url: URL, env: Env): boolean {
+async function isAuthorized(request: Request, url: URL, env: Env): Promise<boolean> {
 	const expected = env.MCP_AUTH_TOKEN;
 	if (!expected) return false; // fail closed if the secret is not configured
 	const provided = extractToken(request, url);
 	if (!provided) return false;
-	return safeEqual(provided, expected);
+	return await safeEqual(provided, expected);
 }
 
 export default {
 	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+		if (!hasAllowedOrigin(request)) {
+			return jsonResponse(
+				{
+					error: "forbidden_origin",
+					message: "The supplied Origin is not allowed.",
+				},
+				403,
+			);
+		}
+
 		if (request.method === "OPTIONS") {
 			return new Response(null, { status: 204, headers: corsHeaders(request) });
 		}
@@ -186,7 +215,7 @@ export default {
 		}
 
 		if (url.pathname === "/mcp") {
-			if (!isAuthorized(request, url, env)) {
+			if (!(await isAuthorized(request, url, env))) {
 				return withCors(
 					jsonResponse(
 						{

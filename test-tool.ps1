@@ -1,6 +1,5 @@
 # End-to-end test for the deployed (or local) Fellow Aiden MCP server.
-# Runs the full MCP streamable-HTTP handshake and calls create_aiden_brew_link,
-# printing the resulting brew.link URL (or a clear error).
+# Runs the full MCP streamable-HTTP handshake, lists tools, then calls a tool.
 #
 # Usage:
 #   ./test-tool.ps1 -Url "https://fellow-aiden-mcp.<subdomain>.workers.dev/mcp" -Token "<MCP_AUTH_TOKEN>"
@@ -67,16 +66,32 @@ $profile = @{
 
 $toolName = if ($ValidateOnly) { "validate_aiden_profile" } else { "create_aiden_brew_link" }
 
-Write-Host "1/3 initialize ..." -ForegroundColor Cyan
+Write-Host "1/4 initialize ..." -ForegroundColor Cyan
 $init = Invoke-Mcp @{ jsonrpc = "2.0"; id = 1; method = "initialize"; params = @{ protocolVersion = $proto; capabilities = @{}; clientInfo = @{ name = "test-tool"; version = "1.0.0" } } } $null
 $sid = $init.Session
 if (-not $sid) { Write-Host "No session id returned. Response:`n$($init.Payload)" -ForegroundColor Red; exit 1 }
 
-Write-Host "2/3 notifications/initialized ..." -ForegroundColor Cyan
+Write-Host "2/4 notifications/initialized ..." -ForegroundColor Cyan
 Invoke-Mcp @{ jsonrpc = "2.0"; method = "notifications/initialized" } $sid | Out-Null
 
-Write-Host "3/3 tools/call $toolName ..." -ForegroundColor Cyan
-$res = Invoke-Mcp @{ jsonrpc = "2.0"; id = 2; method = "tools/call"; params = @{ name = $toolName; arguments = $profile } } $sid
+Write-Host "3/4 tools/list ..." -ForegroundColor Cyan
+$list = Invoke-Mcp @{ jsonrpc = "2.0"; id = 2; method = "tools/list"; params = @{} } $sid
+$listedTools = ($list.Payload | ConvertFrom-Json).result.tools
+$createTool = $listedTools | Where-Object { $_.name -eq "create_aiden_brew_link" }
+$validateTool = $listedTools | Where-Object { $_.name -eq "validate_aiden_profile" }
+if (-not $createTool -or -not $validateTool) {
+	throw "Expected both Fellow Aiden tools in tools/list."
+}
+if ($createTool.annotations.readOnlyHint -ne $false) {
+	throw "create_aiden_brew_link must be annotated as a write."
+}
+if ($validateTool.annotations.readOnlyHint -ne $true) {
+	throw "validate_aiden_profile must be annotated as read-only."
+}
+Write-Host "Discovered: $($listedTools.name -join ', ')" -ForegroundColor Green
+
+Write-Host "4/4 tools/call $toolName ..." -ForegroundColor Cyan
+$res = Invoke-Mcp @{ jsonrpc = "2.0"; id = 3; method = "tools/call"; params = @{ name = $toolName; arguments = $profile } } $sid
 
 $parsed = $res.Payload | ConvertFrom-Json
 $text = $parsed.result.content[0].text
